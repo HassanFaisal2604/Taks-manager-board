@@ -9,10 +9,20 @@ import {
   useState,
 } from "react";
 import { Button } from "@/components/ui/Button";
-import { createColumn, type Column } from "@/lib/api";
+import { Input } from "@/components/ui/Input";
+import {
+  createColumn,
+  createComment,
+  deleteCard,
+  fetchComments,
+  type Card,
+  type Column,
+  type Comment,
+} from "@/lib/api";
 import {
   PRIORITY_LABELS,
   createIssue,
+  updateIssue,
   type IssuePriority,
 } from "@/lib/issues";
 
@@ -27,13 +37,24 @@ type CreateIssueFormProps = {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   defaultColumnId?: number;
+  editingCard?: Card | null;
   showTrigger?: boolean;
+  returnFocusRef?: React.RefObject<HTMLElement | null>;
+  onDeleted?: (cardId: number) => void;
 };
 
 function findBacklogColumn(columns: Column[]): Column | undefined {
   return (
     columns.find((c) => c.title.toLowerCase() === "backlog") ?? columns[0]
   );
+}
+
+function formatShortDate(iso: string): string {
+  return new Date(iso).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
 }
 
 function StatusIcon() {
@@ -61,9 +82,18 @@ type PillMenuProps = {
   options: { id: string; label: string }[];
   onChange: (id: string) => void;
   extra?: ReactNode;
+  accentColor?: string;
 };
 
-function PillMenu({ label, icon, value, options, onChange, extra }: PillMenuProps) {
+function PillMenu({
+  label,
+  icon,
+  value,
+  options,
+  onChange,
+  extra,
+  accentColor,
+}: PillMenuProps) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const selected = options.find((o) => o.id === value);
@@ -87,6 +117,13 @@ function PillMenu({ label, icon, value, options, onChange, extra }: PillMenuProp
         aria-haspopup="listbox"
       >
         {icon}
+        {accentColor && (
+          <span
+            className="h-2 w-2 shrink-0 rounded-full"
+            style={{ backgroundColor: accentColor }}
+            aria-hidden
+          />
+        )}
         <span>{selected?.label ?? label}</span>
       </button>
       {open && (
@@ -127,12 +164,18 @@ export function CreateIssueForm({
   open: controlledOpen,
   onOpenChange,
   defaultColumnId,
+  editingCard = null,
   showTrigger = true,
+  returnFocusRef,
+  onDeleted,
 }: CreateIssueFormProps) {
+  const isEdit = Boolean(editingCard?.issue_id);
   const [internalOpen, setInternalOpen] = useState(false);
   const modalOpen = controlledOpen ?? internalOpen;
   const setModalOpen = onOpenChange ?? setInternalOpen;
   const [submitting, setSubmitting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -141,6 +184,9 @@ export function CreateIssueForm({
   const [createMore, setCreateMore] = useState(false);
   const [newColumnName, setNewColumnName] = useState("");
   const [addingColumn, setAddingColumn] = useState(false);
+  const [comments, setComments] = useState<Comment[]>([]);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  const [newComment, setNewComment] = useState("");
 
   const dialogId = useId();
   const titleId = useId();
@@ -150,15 +196,34 @@ export function CreateIssueForm({
 
   useEffect(() => {
     if (!modalOpen) return;
-    if (defaultColumnId) {
-      setColumnId(defaultColumnId);
+
+    if (editingCard) {
+      setTitle(editingCard.title);
+      setDescription(editingCard.description);
+      setPriority((editingCard.priority as IssuePriority) || "medium");
+      setColumnId(editingCard.column);
+      setConfirmDelete(false);
+      setCommentsLoading(true);
+      fetchComments(editingCard.id)
+        .then(setComments)
+        .catch(() => onError("Failed to load feedback."))
+        .finally(() => setCommentsLoading(false));
     } else {
-      const backlog = findBacklogColumn(columns);
-      if (backlog) setColumnId(backlog.id);
-      else if (columns[0]) setColumnId(columns[0].id);
+      setTitle("");
+      setDescription("");
+      setPriority("medium");
+      setComments([]);
+      setNewComment("");
+      if (defaultColumnId) {
+        setColumnId(defaultColumnId);
+      } else {
+        const backlog = findBacklogColumn(columns);
+        setColumnId(backlog?.id ?? columns[0]?.id ?? 0);
+      }
     }
+
     titleRef.current?.focus();
-  }, [modalOpen, defaultColumnId, columns]);
+  }, [modalOpen, editingCard, defaultColumnId, columns, onError]);
 
   useEffect(() => {
     if (!modalOpen) return;
@@ -192,7 +257,12 @@ export function CreateIssueForm({
   function closeModal() {
     setModalOpen(false);
     setFormError(null);
-    if (showTrigger) triggerRef.current?.focus();
+    setConfirmDelete(false);
+    if (returnFocusRef?.current) {
+      returnFocusRef.current.focus();
+    } else if (showTrigger) {
+      triggerRef.current?.focus();
+    }
   }
 
   function resetForm() {
@@ -203,6 +273,8 @@ export function CreateIssueForm({
     setColumnId(backlog?.id ?? columns[0]?.id ?? 0);
     setNewColumnName("");
     setFormError(null);
+    setNewComment("");
+    setComments([]);
   }
 
   function validate(): string | null {
@@ -229,6 +301,36 @@ export function CreateIssueForm({
     }
   }
 
+  async function handleAddComment(e: FormEvent) {
+    e.preventDefault();
+    if (!editingCard || !newComment.trim()) return;
+    try {
+      const comment = await createComment(editingCard.id, newComment.trim());
+      setComments((prev) => [...prev, comment]);
+      setNewComment("");
+      onSuccess("Feedback posted");
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Failed to post feedback.");
+    }
+  }
+
+  async function handleDelete() {
+    if (!editingCard) return;
+    setDeleting(true);
+    try {
+      await deleteCard(editingCard.id);
+      onDeleted?.(editingCard.id);
+      onSuccess("Issue deleted");
+      closeModal();
+      onCreated();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Failed to delete issue.");
+      setConfirmDelete(false);
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const validationError = validate();
@@ -240,21 +342,30 @@ export function CreateIssueForm({
     setFormError(null);
     setSubmitting(true);
     const savedTitle = title.trim();
+    const payload = {
+      title: savedTitle,
+      description: description.trim(),
+      priority,
+      column: columnId,
+    };
+
     try {
-      await createIssue({
-        title: savedTitle,
-        description: description.trim(),
-        priority,
-        column: columnId,
-      });
-      onCreated();
-      onSuccess(`Issue "${savedTitle}" created`);
-      resetForm();
-      if (!createMore) closeModal();
-      else titleRef.current?.focus();
+      if (isEdit && editingCard?.issue_id) {
+        await updateIssue(editingCard.issue_id, payload);
+        onCreated();
+        onSuccess(`Issue "${savedTitle}" updated`);
+        closeModal();
+      } else {
+        await createIssue(payload);
+        onCreated();
+        onSuccess(`Issue "${savedTitle}" created`);
+        resetForm();
+        if (!createMore) closeModal();
+        else titleRef.current?.focus();
+      }
     } catch (err) {
       const message =
-        err instanceof Error ? err.message : "Failed to create issue.";
+        err instanceof Error ? err.message : "Failed to save issue.";
       setFormError(message);
       onError(message);
     } finally {
@@ -273,6 +384,17 @@ export function CreateIssueForm({
   }));
 
   const boardShort = boardTitle.slice(0, 3).toUpperCase();
+  const headerLabel = isEdit
+    ? (editingCard?.issue_key ?? "Edit issue")
+    : "New issue";
+
+  const currentColumn = columns.find((c) => c.id === columnId);
+  const statusLabel =
+    currentColumn?.title ??
+    editingCard?.column_title ??
+    columns.find((c) => c.id === defaultColumnId)?.title ??
+    findBacklogColumn(columns)?.title ??
+    "Status";
 
   return (
     <>
@@ -299,7 +421,6 @@ export function CreateIssueForm({
               className="w-full max-w-xl rounded-xl border border-hairline bg-surface-2 shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >
-              {/* Header */}
               <div className="flex items-center justify-between border-b border-hairline px-4 py-2.5">
                 <div className="flex items-center gap-2 text-xs text-ink-subtle">
                   <span className="flex h-5 w-5 items-center justify-center rounded bg-success/30 text-[10px] font-semibold text-green-300">
@@ -307,25 +428,22 @@ export function CreateIssueForm({
                   </span>
                   <span className="text-ink-tertiary">›</span>
                   <span id={titleId} className="text-ink-muted">
-                    New issue
+                    {headerLabel}
                   </span>
                 </div>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    className="rounded p-1.5 text-ink-subtle hover:bg-surface-3 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus"
-                    aria-label="Close"
-                    onClick={closeModal}
-                  >
-                    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
-                      <path d="M3 3l8 8M11 3L3 11" />
-                    </svg>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  className="rounded p-1.5 text-ink-subtle hover:bg-surface-3 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus"
+                  aria-label="Close"
+                  onClick={closeModal}
+                >
+                  <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
+                    <path d="M3 3l8 8M11 3L3 11" />
+                  </svg>
+                </button>
               </div>
 
               <form onSubmit={handleSubmit}>
-                {/* Title & description */}
                 <div className="space-y-1 px-5 pt-4 pb-3">
                   <textarea
                     ref={titleRef}
@@ -352,14 +470,14 @@ export function CreateIssueForm({
                   />
                 </div>
 
-                {/* Property pills */}
                 <div className="flex flex-wrap items-center gap-2 px-5 pb-4">
                   <PillMenu
-                    label="Status"
+                    label={statusLabel}
                     icon={<StatusIcon />}
                     value={String(columnId)}
                     options={columnOptions}
                     onChange={(id) => setColumnId(Number(id))}
+                    accentColor={currentColumn?.color}
                     extra={
                       <div className="border-t border-hairline p-2">
                         <div className="flex gap-1">
@@ -369,7 +487,9 @@ export function CreateIssueForm({
                             onChange={(e) => setNewColumnName(e.target.value)}
                             placeholder="New column"
                             className="min-w-0 flex-1 rounded border border-hairline bg-surface-3 px-2 py-1 text-xs text-ink placeholder:text-ink-subtle focus:outline-none focus-visible:outline-2 focus-visible:outline-primary-focus"
-                            onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), handleAddColumn())}
+                            onKeyDown={(e) =>
+                              e.key === "Enter" && (e.preventDefault(), handleAddColumn())
+                            }
                           />
                           <button
                             type="button"
@@ -392,34 +512,118 @@ export function CreateIssueForm({
                   />
                 </div>
 
+                {isEdit && editingCard && (
+                  <div className="space-y-3 border-t border-hairline px-5 py-4">
+                    <div className="flex gap-4 text-[11px] text-ink-subtle">
+                      <span>Created {formatShortDate(editingCard.created_at)}</span>
+                      <span>Updated {formatShortDate(editingCard.updated_at)}</span>
+                    </div>
+                    <div>
+                      <h3 className="mb-2 text-xs font-medium text-ink-muted">Feedback</h3>
+                      {commentsLoading ? (
+                        <p className="text-xs text-ink-subtle">Loading…</p>
+                      ) : comments.length === 0 ? (
+                        <p className="text-xs text-ink-subtle">No feedback yet.</p>
+                      ) : (
+                        <ul className="mb-3 max-h-40 space-y-2 overflow-y-auto">
+                          {comments.map((c) => (
+                            <li
+                              key={c.id}
+                              className="rounded-md border border-hairline bg-surface-3 px-3 py-2 text-xs text-ink"
+                            >
+                              {c.body}
+                              <p className="mt-1 text-[10px] text-ink-subtle">
+                                {new Date(c.created_at).toLocaleString()}
+                              </p>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      <div className="flex gap-2">
+                        <Input
+                          placeholder="Add feedback…"
+                          value={newComment}
+                          onChange={(e) => setNewComment(e.target.value)}
+                        />
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          disabled={!newComment.trim()}
+                          onClick={handleAddComment}
+                        >
+                          Post
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {formError && (
                   <p className="px-5 pb-2 text-xs text-red-400" role="alert">
                     {formError}
                   </p>
                 )}
 
-                {/* Footer */}
                 <div className="flex items-center justify-between border-t border-hairline px-4 py-3">
-                  <label className="flex cursor-pointer items-center gap-2 text-xs text-ink-subtle">
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={createMore}
-                      onClick={() => setCreateMore((v) => !v)}
-                      className={`relative h-5 w-9 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus ${
-                        createMore ? "bg-primary" : "bg-surface-3"
-                      }`}
-                    >
-                      <span
-                        className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
-                          createMore ? "translate-x-4" : ""
+                  {isEdit ? (
+                    <div className="flex gap-2">
+                      {!confirmDelete ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          className="text-red-400 hover:text-red-300"
+                          onClick={() => setConfirmDelete(true)}
+                        >
+                          Delete
+                        </Button>
+                      ) : (
+                        <>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            disabled={deleting}
+                            onClick={handleDelete}
+                          >
+                            {deleting ? "Deleting…" : "Confirm delete"}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            onClick={() => setConfirmDelete(false)}
+                          >
+                            Cancel
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  ) : (
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-ink-subtle">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={createMore}
+                        onClick={() => setCreateMore((v) => !v)}
+                        className={`relative h-5 w-9 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus ${
+                          createMore ? "bg-primary" : "bg-surface-3"
                         }`}
-                      />
-                    </button>
-                    Create more
-                  </label>
+                      >
+                        <span
+                          className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
+                            createMore ? "translate-x-4" : ""
+                          }`}
+                        />
+                      </button>
+                      Create more
+                    </label>
+                  )}
                   <Button type="submit" disabled={submitting} className="px-4">
-                    {submitting ? "Creating…" : "Create issue"}
+                    {submitting
+                      ? isEdit
+                        ? "Saving…"
+                        : "Creating…"
+                      : isEdit
+                        ? "Save issue"
+                        : "Create issue"}
                   </Button>
                 </div>
               </form>

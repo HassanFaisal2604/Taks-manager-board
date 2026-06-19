@@ -27,3 +27,6 @@ frontend/node_modules/
 
 # OS
 .DS_Store
+
+# Regenerated spec tooling (docs live in docs/specs)
+/specs/

@@ -21,7 +21,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { BoardSkeleton } from "@/components/BoardSkeleton";
 import { AddStatusColumn } from "@/components/AddStatusColumn";
 import { CreateIssueForm } from "@/components/CreateIssueForm";
-import { CardPanel } from "@/components/CardPanel";
 import { Column } from "@/components/Column";
 import { ToastContainer, type ToastMessage } from "@/components/Toast";
 import { IssueCardFace } from "@/components/IssueCardFace";
@@ -54,17 +53,70 @@ function findCardColumnId(board: Board, cardId: number): number | null {
   return null;
 }
 
+type DragOrigin = {
+  cardId: number;
+  columnId: number;
+  index: number;
+};
+
+function cloneBoard(board: Board): Board {
+  return {
+    ...board,
+    columns: board.columns.map((col) => ({
+      ...col,
+      cards: col.cards.map((card) => ({ ...card })),
+    })),
+  };
+}
+
+function resolveDropTarget(
+  board: Board,
+  overId: string | number,
+  activeCardId: number,
+  origin: DragOrigin
+): { columnId: number; index: number } | null {
+  const overCardId = parseCardId(overId);
+  const overColumnId = parseColumnId(overId);
+
+  if (overCardId !== null) {
+    if (overCardId === activeCardId) {
+      return { columnId: origin.columnId, index: origin.index };
+    }
+    for (const col of board.columns) {
+      const idx = col.cards.findIndex((c) => c.id === overCardId);
+      if (idx !== -1) {
+        return { columnId: col.id, index: idx };
+      }
+    }
+    return null;
+  }
+
+  if (overColumnId !== null) {
+    if (overColumnId === origin.columnId) {
+      return { columnId: origin.columnId, index: origin.index };
+    }
+    const col = board.columns.find((c) => c.id === overColumnId);
+    if (!col) return null;
+    const withoutActive = col.cards.filter((c) => c.id !== activeCardId);
+    return { columnId: overColumnId, index: withoutActive.length };
+  }
+
+  return null;
+}
+
 export function BoardPage() {
   const [board, setBoard] = useState<Board | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeCard, setActiveCard] = useState<Card | null>(null);
-  const [selectedCard, setSelectedCard] = useState<Card | null>(null);
+  const [editingCard, setEditingCard] = useState<Card | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const [createIssueOpen, setCreateIssueOpen] = useState(false);
-  const [createIssueColumnId, setCreateIssueColumnId] = useState<number | undefined>();
+  const [issueModalOpen, setIssueModalOpen] = useState(false);
+  const [defaultColumnId, setDefaultColumnId] = useState<number | undefined>();
   const toastId = useRef(0);
   const cardTriggerRef = useRef<HTMLElement | null>(null);
+  const dragOriginRef = useRef<DragOrigin | null>(null);
+  const boardSnapshotRef = useRef<Board | null>(null);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -81,8 +133,21 @@ export function BoardPage() {
   }, []);
 
   const openCreateIssue = useCallback((columnId?: number) => {
-    setCreateIssueColumnId(columnId);
-    setCreateIssueOpen(true);
+    setEditingCard(null);
+    setDefaultColumnId(columnId);
+    setIssueModalOpen(true);
+  }, []);
+
+  const openEditIssue = useCallback((card: Card, trigger: HTMLElement) => {
+    cardTriggerRef.current = trigger;
+    setEditingCard(card);
+    setDefaultColumnId(undefined);
+    setIssueModalOpen(true);
+  }, []);
+
+  const handleIssueModalOpenChange = useCallback((open: boolean) => {
+    setIssueModalOpen(open);
+    if (!open) setEditingCard(null);
   }, []);
 
   const loadBoard = useCallback(() => {
@@ -96,17 +161,6 @@ export function BoardPage() {
   useEffect(() => {
     loadBoard();
   }, [loadBoard]);
-
-  useEffect(() => {
-    if (!board || !selectedCard) return;
-    for (const col of board.columns) {
-      const fresh = col.cards.find((c) => c.id === selectedCard.id);
-      if (fresh) {
-        setSelectedCard(fresh);
-        return;
-      }
-    }
-  }, [board, selectedCard?.id]);
 
   function findCard(cardId: number): { card: Card; columnId: number } | null {
     if (!board) return null;
@@ -136,9 +190,24 @@ export function BoardPage() {
 
   function handleDragStart(event: DragStartEvent) {
     const cardId = parseCardId(event.active.id);
-    if (cardId === null) return;
+    if (cardId === null || !board) return;
     const found = findCard(cardId);
-    if (found) setActiveCard(found.card);
+    if (!found) return;
+
+    const col = board.columns.find((c) => c.id === found.columnId);
+    const index = col?.cards.findIndex((c) => c.id === cardId) ?? 0;
+
+    setActiveCard(found.card);
+    dragOriginRef.current = { cardId, columnId: found.columnId, index };
+    boardSnapshotRef.current = cloneBoard(board);
+  }
+
+  function revertDrag() {
+    if (boardSnapshotRef.current) {
+      setBoard(boardSnapshotRef.current);
+    }
+    boardSnapshotRef.current = null;
+    dragOriginRef.current = null;
   }
 
   function handleDragOver(event: DragOverEvent) {
@@ -209,65 +278,63 @@ export function BoardPage() {
   async function handleDragEnd(event: DragEndEvent) {
     const { active, over } = event;
     const dragged = activeCard;
+    const origin = dragOriginRef.current;
     setActiveCard(null);
 
-    if (!over || !board) return;
+    if (!board || !origin) {
+      revertDrag();
+      return;
+    }
 
     const activeCardId = parseCardId(active.id);
-    if (activeCardId === null) return;
+    if (activeCardId === null || activeCardId !== origin.cardId) {
+      revertDrag();
+      return;
+    }
 
-    const sourceBefore = findCard(activeCardId);
-    if (!sourceBefore) return;
+    if (!over) {
+      revertDrag();
+      return;
+    }
 
-    const targetColumnId =
-      findCardColumnId(board, activeCardId) ?? sourceBefore.columnId;
+    const drop = resolveDropTarget(board, over.id, activeCardId, origin);
+    if (!drop) {
+      revertDrag();
+      return;
+    }
+
+    const { columnId: targetColumnId, index: targetIndex } = drop;
+    const columnUnchanged = origin.columnId === targetColumnId;
+    const positionUnchanged = origin.index === targetIndex;
+
+    if (columnUnchanged && positionUnchanged) {
+      revertDrag();
+      return;
+    }
+
+    boardSnapshotRef.current = null;
+    dragOriginRef.current = null;
+
     const targetColumn = board.columns.find((c) => c.id === targetColumnId);
     if (!targetColumn) return;
 
-    const newIndex = targetColumn.cards.findIndex((c) => c.id === activeCardId);
-    if (newIndex === -1) return;
-
-    const movedAcross = sourceBefore.columnId !== targetColumnId;
-    const columnTitle = targetColumn.title;
-
     try {
-      await updateCard(activeCardId, {
-        column: targetColumnId,
-        position: newIndex,
-      });
-
-      if (movedAcross && dragged) {
-        showToast(`"${dragged.title}" moved to ${columnTitle}`);
-      } else if (dragged) {
-        showToast(`"${dragged.title}" reordered`);
+      if (columnUnchanged) {
+        await updateCard(activeCardId, { position: targetIndex });
+        if (dragged) showToast(`"${dragged.title}" reordered`);
+      } else {
+        await updateCard(activeCardId, {
+          column: targetColumnId,
+          position: targetIndex,
+        });
+        if (dragged) {
+          showToast(`"${dragged.title}" moved to ${targetColumn.title}`);
+        }
       }
     } catch {
       loadBoard();
       showToast("Failed to move card", "error");
     }
-  }
-
-  function handleCardUpdate(updated: Card) {
-    setBoard((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        columns: prev.columns.map((col) => ({
-          ...col,
-          cards: col.cards.map((c) =>
-            c.id === updated.id ? { ...c, ...updated } : c
-          ),
-        })),
-      };
-    });
-    setSelectedCard((prev) =>
-      prev?.id === updated.id ? { ...prev, ...updated } : prev
-    );
-  }
-
-  function handleCardClick(card: Card, trigger: HTMLButtonElement) {
-    cardTriggerRef.current = trigger;
-    setSelectedCard(card);
   }
 
   function handleCardDelete(cardId: number) {
@@ -281,8 +348,10 @@ export function BoardPage() {
         })),
       };
     });
-    setSelectedCard(null);
-    showToast("Card deleted");
+  }
+
+  function handleCardClick(card: Card, trigger: HTMLElement) {
+    openEditIssue(card, trigger);
   }
 
   if (loading) {
@@ -314,12 +383,15 @@ export function BoardPage() {
       <CreateIssueForm
         columns={board.columns}
         boardTitle={board.title}
-        open={createIssueOpen}
-        onOpenChange={setCreateIssueOpen}
-        defaultColumnId={createIssueColumnId}
+        open={issueModalOpen}
+        onOpenChange={handleIssueModalOpenChange}
+        defaultColumnId={defaultColumnId}
+        editingCard={editingCard}
         onCreated={loadBoard}
         onSuccess={showToast}
         onError={(msg) => showToast(msg, "error")}
+        onDeleted={handleCardDelete}
+        returnFocusRef={cardTriggerRef}
         showTrigger={false}
       />
 
@@ -365,20 +437,6 @@ export function BoardPage() {
           ) : null}
         </DragOverlay>
       </DndContext>
-
-      {selectedCard && board && (
-        <CardPanel
-          card={selectedCard}
-          columns={board.columns}
-          onClose={() => setSelectedCard(null)}
-          onUpdate={handleCardUpdate}
-          onDelete={handleCardDelete}
-          onSuccess={showToast}
-          onError={(msg) => showToast(msg, "error")}
-          onRefresh={loadBoard}
-          returnFocusRef={cardTriggerRef}
-        />
-      )}
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>

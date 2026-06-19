@@ -16,7 +16,7 @@ import type { Card, Column as ColumnType } from "@/lib/api";
 type ColumnProps = {
   column: ColumnType;
   onAddIssue: () => void;
-  onCardClick: (card: Card, trigger: HTMLButtonElement) => void;
+  onCardClick: (card: Card, trigger: HTMLElement) => void;
   onUpdateColumn: (column: ColumnType) => void;
 };
 
