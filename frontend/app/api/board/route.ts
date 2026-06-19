@@ -1,14 +1,14 @@
 import { getBoardPayload } from "@/lib/server/board-service";
-import { jsonError } from "@/lib/server/http";
+import { jsonError, requireClientId } from "@/lib/server/http";
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    const board = await getBoardPayload();
+    const clientId = requireClientId(request);
+    if (clientId instanceof Response) return clientId;
+
+    const board = await getBoardPayload(clientId);
     if (!board) {
-      return jsonError(
-        "No board found. Run the SQL in supabase/migrations and npm run db:seed.",
-        404
-      );
+      return jsonError("Could not load board.", 500);
     }
     return Response.json(board);
   } catch (e) {

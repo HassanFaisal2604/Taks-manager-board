@@ -24,6 +24,7 @@ backend/db.sqlite3
 # Frontend
 frontend/.next/
 frontend/node_modules/
+.vercel/
 
 # OS
 .DS_Store

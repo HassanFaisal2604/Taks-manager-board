@@ -1,49 +1,40 @@
 import { createSupabaseClient } from "../lib/supabase/client";
+import { DEFAULT_COLUMNS } from "../lib/server/constants";
 
-const COLUMNS = [
-  ["Backlog", "#5e6ad2"],
-  ["In Progress", "#828fff"],
-  ["Review", "#7a7fad"],
-  ["Done", "#27a644"],
-] as const;
+const clientId = process.env.CLIENT_ID;
 
 async function main() {
+  if (!clientId) {
+    console.log(
+      "No CLIENT_ID set. Boards are created automatically per browser on first visit."
+    );
+    console.log("Optional: CLIENT_ID=<uuid> npm run db:seed");
+    return;
+  }
+
   const supabase = createSupabaseClient();
 
-  const { data: existing, error: checkError } = await supabase
+  const { data: existing } = await supabase
     .from("board_board")
     .select("id")
-    .limit(1)
+    .eq("client_id", clientId)
     .maybeSingle();
 
-  if (checkError?.code === "PGRST205") {
-    console.error(`
-Tables not found in Supabase. Run the schema SQL first:
-
-  1. Open https://supabase.com/dashboard/project/mifuqxepkgssfpyxdixl/sql/new
-  2. Paste the contents of supabase/migrations/0001_board_schema.sql
-  3. Click Run
-  4. Re-run: npm run db:seed
-`);
-    process.exit(1);
-  }
-  if (checkError) throw checkError;
-
   if (existing) {
-    console.log("Board already exists, skipping seed.");
+    console.log("Board already exists for this client id, skipping seed.");
     return;
   }
 
   const { data: board, error: boardError } = await supabase
     .from("board_board")
-    .insert({ title: "Task Feedback Board" })
+    .insert({ title: "Task Feedback Board", client_id: clientId })
     .select("id, title")
     .single();
 
   if (boardError) throw boardError;
 
-  for (let i = 0; i < COLUMNS.length; i++) {
-    const [title, color] = COLUMNS[i];
+  for (let i = 0; i < DEFAULT_COLUMNS.length; i++) {
+    const [title, color] = DEFAULT_COLUMNS[i];
     const { error } = await supabase.from("board_column").insert({
       board_id: board.id,
       title,
@@ -53,7 +44,7 @@ Tables not found in Supabase. Run the schema SQL first:
     if (error) throw error;
   }
 
-  console.log(`Created board "${board.title}" with ${COLUMNS.length} columns.`);
+  console.log(`Created board "${board.title}" for client ${clientId}.`);
 }
 
 main().catch((e) => {

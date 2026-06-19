@@ -6,7 +6,7 @@ import {
   updateIssue,
 } from "@/lib/server/board-service";
 import { VALID_PRIORITIES } from "@/lib/server/constants";
-import { jsonError, jsonValidationError, parseJson } from "@/lib/server/http";
+import { jsonError, jsonValidationError, parseJson, requireClientId } from "@/lib/server/http";
 
 type IssueBody = {
   title?: string;
@@ -44,25 +44,28 @@ function validateIssueInput(body: IssueBody, partial = false) {
 
 export async function POST(request: Request) {
   try {
+    const clientId = requireClientId(request);
+    if (clientId instanceof Response) return clientId;
+
     const body = await parseJson<IssueBody>(request);
     if (!body) return jsonError("Invalid JSON body.");
 
     const errors = validateIssueInput(body);
     if (Object.keys(errors).length > 0) return jsonValidationError(errors);
 
-    const column = await findColumn(body.column!);
+    const column = await findColumn(body.column!, clientId);
     if (!column) return jsonError("Column not found.", 404);
 
-    const result = await createIssue({
+    const result = await createIssue(clientId, {
       title: body.title!.trim(),
       description: body.description?.trim(),
       priority: body.priority ?? "medium",
       columnId: body.column!,
     });
 
-    if (!result) return jsonError("Failed to create issue.", 500);
+    if (!result?.column) return jsonError("Failed to create issue.", 500);
     return Response.json(
-      serializeIssue(result.issue, result.column ?? column),
+      serializeIssue(result.issue, result.column),
       { status: 201 }
     );
   } catch (e) {
@@ -75,6 +78,9 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const clientId = requireClientId(request);
+    if (clientId instanceof Response) return clientId;
+
     const { id } = await params;
     const issueId = Number(id);
     if (!Number.isFinite(issueId)) return jsonError("Invalid issue id.", 404);
@@ -85,15 +91,15 @@ export async function PATCH(
     const errors = validateIssueInput(body, true);
     if (Object.keys(errors).length > 0) return jsonValidationError(errors);
 
-    const existing = await findIssue(issueId);
+    const existing = await findIssue(issueId, clientId);
     if (!existing) return jsonError("Not found.", 404);
 
     if (body.column !== undefined) {
-      const column = await findColumn(body.column);
+      const column = await findColumn(body.column, clientId);
       if (!column) return jsonError("Column not found.", 404);
     }
 
-    const result = await updateIssue(issueId, {
+    const result = await updateIssue(issueId, clientId, {
       ...(body.title !== undefined ? { title: body.title.trim() } : {}),
       ...(body.description !== undefined
         ? { description: body.description.trim() }

@@ -1,6 +1,6 @@
 import { createIssue, findColumn, serializeIssue } from "@/lib/server/board-service";
 import { VALID_PRIORITIES } from "@/lib/server/constants";
-import { jsonError, jsonValidationError, parseJson } from "@/lib/server/http";
+import { jsonError, jsonValidationError, parseJson, requireClientId } from "@/lib/server/http";
 
 type CreateIssueBody = {
   title?: string;
@@ -30,25 +30,28 @@ function validateIssueInput(body: CreateIssueBody) {
 
 export async function POST(request: Request) {
   try {
+    const clientId = requireClientId(request);
+    if (clientId instanceof Response) return clientId;
+
     const body = await parseJson<CreateIssueBody>(request);
     if (!body) return jsonError("Invalid JSON body.");
 
     const errors = validateIssueInput(body);
     if (Object.keys(errors).length > 0) return jsonValidationError(errors);
 
-    const column = await findColumn(body.column!);
+    const column = await findColumn(body.column!, clientId);
     if (!column) return jsonError("Column not found.", 404);
 
-    const result = await createIssue({
+    const result = await createIssue(clientId, {
       title: body.title!.trim(),
       description: body.description?.trim(),
       priority: body.priority ?? "medium",
       columnId: body.column!,
     });
 
-    if (!result) return jsonError("Failed to create issue.", 500);
+    if (!result?.column) return jsonError("Failed to create issue.", 500);
     return Response.json(
-      serializeIssue(result.issue, result.column ?? column),
+      serializeIssue(result.issue, result.column),
       { status: 201 }
     );
   } catch (e) {

@@ -3,7 +3,8 @@
 create table if not exists board_board (
   id serial primary key,
   title varchar(200) not null,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  client_id text unique
 );
 
 create table if not exists board_column (

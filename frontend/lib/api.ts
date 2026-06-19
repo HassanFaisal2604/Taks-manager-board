@@ -1,4 +1,4 @@
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "/api";
+import { apiRequest } from "@/lib/api-request";
 
 export type Comment = {
   id: number;
@@ -39,29 +39,8 @@ export type Board = {
   columns: Column[];
 };
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const headers: Record<string, string> = {};
-  if (options?.body) {
-    headers["Content-Type"] = "application/json";
-  }
-
-  const res = await fetch(`${API_URL}${path}`, {
-    ...options,
-    headers: {
-      ...headers,
-      ...(options?.headers as Record<string, string>),
-    },
-  });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || res.statusText);
-  }
-  if (res.status === 204) return undefined as T;
-  return res.json();
-}
-
 export function fetchBoard(): Promise<Board> {
-  return request<Board>("/board");
+  return apiRequest<Board>("/board");
 }
 
 export function createCard(data: {
@@ -70,14 +49,14 @@ export function createCard(data: {
   description?: string;
   color?: string;
 }): Promise<Card> {
-  return request<Card>("/cards", {
+  return apiRequest<Card>("/cards", {
     method: "POST",
     body: JSON.stringify(data),
   });
 }
 
 export function createColumn(title: string, color?: string): Promise<Column> {
-  return request<Column>("/columns", {
+  return apiRequest<Column>("/columns", {
     method: "POST",
     body: JSON.stringify(color ? { title, color } : { title }),
   });
@@ -87,7 +66,7 @@ export function updateCard(
   id: number,
   data: Partial<Pick<Card, "title" | "description" | "column" | "position" | "color">>
 ): Promise<Card> {
-  return request<Card>(`/cards/${id}`, {
+  return apiRequest<Card>(`/cards/${id}`, {
     method: "PATCH",
     body: JSON.stringify(data),
   });
@@ -97,22 +76,22 @@ export function updateColumn(
   id: number,
   data: Partial<Pick<Column, "title" | "position" | "color">>
 ): Promise<Column> {
-  return request<Column>(`/columns/${id}`, {
+  return apiRequest<Column>(`/columns/${id}`, {
     method: "PATCH",
     body: JSON.stringify(data),
   });
 }
 
 export function deleteCard(id: number): Promise<void> {
-  return request<void>(`/cards/${id}`, { method: "DELETE" });
+  return apiRequest<void>(`/cards/${id}`, { method: "DELETE" });
 }
 
 export function fetchComments(cardId: number): Promise<Comment[]> {
-  return request<Comment[]>(`/cards/${cardId}/comments`);
+  return apiRequest<Comment[]>(`/cards/${cardId}/comments`);
 }
 
 export function createComment(cardId: number, body: string): Promise<Comment> {
-  return request<Comment>(`/cards/${cardId}/comments`, {
+  return apiRequest<Comment>(`/cards/${cardId}/comments`, {
     method: "POST",
     body: JSON.stringify({ body }),
   });

@@ -15,18 +15,21 @@ This branch uses **Next.js Route Handlers + Supabase** (no Django, no Prisma, no
    - `NEXT_PUBLIC_SUPABASE_URL`
    - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`
 
-2. Create tables in Supabase **SQL Editor** — paste and run:
-   `supabase/migrations/0001_board_schema.sql`
+2. Run migrations in Supabase **SQL Editor** (in order):
+   - `supabase/migrations/0001_board_schema.sql`
+   - `supabase/migrations/0002_client_id.sql` (skip if `client_id` already exists)
 
-3. Install and seed:
+3. Install and run:
 
 ```bash
 git checkout master
 cd frontend
-cp .env.example .env.local   # add your Supabase URL + publishable key
+cp .env.example .env.local
 npm install
-npm run db:seed              # default board + 4 columns
+npm run dev
 ```
+
+Each browser gets its **own board** automatically (anonymous id in `localStorage`). No login required. Clearing site data starts a fresh board.
 
 ## Run
 

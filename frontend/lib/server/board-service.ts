@@ -1,7 +1,12 @@
 import { createSupabaseClient } from "@/lib/supabase/client";
-import { PRIORITY_COLORS } from "@/lib/server/constants";
+import { DEFAULT_COLUMNS, PRIORITY_COLORS } from "@/lib/server/constants";
 
-type DbBoard = { id: number; title: string; created_at: string };
+type DbBoard = {
+  id: number;
+  title: string;
+  created_at: string;
+  client_id?: string | null;
+};
 type DbColumn = {
   id: number;
   board_id: number;
@@ -98,10 +103,7 @@ export function serializeCard(
   };
 }
 
-export function serializeColumn(
-  column: DbColumnNested,
-  board: DbBoard
-) {
+export function serializeColumn(column: DbColumnNested, board: DbBoard) {
   const cards = [...(column.board_card ?? [])].sort(
     (a, b) => a.position - b.position
   );
@@ -145,7 +147,7 @@ export function serializeIssue(
 }
 
 const boardSelect = `
-  id, title, created_at,
+  id, title, created_at, client_id,
   board_column (
     id, board_id, title, position, color,
     board_card (
@@ -156,11 +158,63 @@ const boardSelect = `
   )
 `;
 
-export async function getBoardPayload() {
+async function seedDefaultColumns(boardId: number) {
+  for (let i = 0; i < DEFAULT_COLUMNS.length; i++) {
+    const [title, color] = DEFAULT_COLUMNS[i];
+    const { error } = await supabase().from("board_column").insert({
+      board_id: boardId,
+      title,
+      color,
+      position: i,
+    });
+    if (error) throw error;
+  }
+}
+
+async function getBoardRow(clientId: string): Promise<DbBoard | null> {
+  const { data, error } = await supabase()
+    .from("board_board")
+    .select("*")
+    .eq("client_id", clientId)
+    .maybeSingle();
+
+  if (error) throw error;
+  return data as DbBoard | null;
+}
+
+export async function ensureBoardForClient(clientId: string): Promise<DbBoard> {
+  const existing = await getBoardRow(clientId);
+  if (existing) {
+    const { count, error: countError } = await supabase()
+      .from("board_column")
+      .select("*", { count: "exact", head: true })
+      .eq("board_id", existing.id);
+
+    if (countError) throw countError;
+    if ((count ?? 0) === 0) {
+      await seedDefaultColumns(existing.id);
+    }
+    return existing;
+  }
+
+  const { data: board, error } = await supabase()
+    .from("board_board")
+    .insert({ title: "Task Feedback Board", client_id: clientId })
+    .select("*")
+    .single();
+
+  if (error) throw error;
+  await seedDefaultColumns(board.id);
+  return board as DbBoard;
+}
+
+export async function getBoardPayload(clientId: string) {
+  await ensureBoardForClient(clientId);
+
   const { data, error } = await supabase()
     .from("board_board")
     .select(boardSelect)
-    .limit(1)
+    .eq("client_id", clientId)
     .maybeSingle();
 
   if (error) throw error;
@@ -168,16 +222,20 @@ export async function getBoardPayload() {
   return serializeBoard(data as DbBoardNested);
 }
 
-export async function getCardPayload(cardId: number) {
+export async function getCardPayload(cardId: number, clientId: string) {
   const { data: card, error } = await supabase()
     .from("board_card")
     .select(
       `id, column_id, title, description, position, color, created_at, updated_at,
        board_issue (id, title, description, priority, column_id, card_id, created_at, updated_at),
        board_comment (id),
-       board_column!inner (id, board_id, title, position, color, board_board!inner (id, title, created_at))`
+       board_column!inner (
+         id, board_id, title, position, color,
+         board_board!inner (id, title, created_at, client_id)
+       )`
     )
     .eq("id", cardId)
+    .eq("board_column.board_board.client_id", clientId)
     .maybeSingle();
 
   if (error) throw error;
@@ -195,7 +253,7 @@ export async function getCardPayload(cardId: number) {
   return serializeCard(card as DbCardNested, column, board);
 }
 
-export async function nextCardPosition(columnId: number): Promise<number> {
+async function nextCardPosition(columnId: number): Promise<number> {
   const { data, error } = await supabase()
     .from("board_card")
     .select("position")
@@ -208,7 +266,7 @@ export async function nextCardPosition(columnId: number): Promise<number> {
   return maxPos === undefined ? 0 : maxPos + 1;
 }
 
-export async function nextColumnPosition(boardId: number): Promise<number> {
+async function nextColumnPosition(boardId: number): Promise<number> {
   const { data, error } = await supabase()
     .from("board_column")
     .select("position")
@@ -221,47 +279,61 @@ export async function nextColumnPosition(boardId: number): Promise<number> {
   return maxPos === undefined ? 0 : maxPos + 1;
 }
 
-export async function findColumn(columnId: number) {
+export async function findColumn(columnId: number, clientId: string) {
   const { data, error } = await supabase()
     .from("board_column")
-    .select("*")
+    .select("*, board_board!inner(client_id)")
     .eq("id", columnId)
-    .maybeSingle();
-
-  if (error) throw error;
-  return data as DbColumn | null;
-}
-
-export async function findCard(cardId: number) {
-  const { data, error } = await supabase()
-    .from("board_card")
-    .select("*")
-    .eq("id", cardId)
-    .maybeSingle();
-
-  if (error) throw error;
-  return data as DbCard | null;
-}
-
-export async function findIssue(issueId: number) {
-  const { data, error } = await supabase()
-    .from("board_issue")
-    .select("*, board_column (title)")
-    .eq("id", issueId)
+    .eq("board_board.client_id", clientId)
     .maybeSingle();
 
   if (error) throw error;
   if (!data) return null;
-  const column = first((data as DbIssue & { board_column?: DbColumn | DbColumn[] }).board_column);
+  return data as DbColumn;
+}
+
+export async function findCard(cardId: number, clientId: string) {
+  const { data, error } = await supabase()
+    .from("board_card")
+    .select("*, board_column!inner(board_board!inner(client_id))")
+    .eq("id", cardId)
+    .eq("board_column.board_board.client_id", clientId)
+    .maybeSingle();
+
+  if (error) throw error;
+  if (!data) return null;
+  return data as DbCard;
+}
+
+export async function findIssue(issueId: number, clientId: string) {
+  const { data, error } = await supabase()
+    .from("board_issue")
+    .select("*, board_column!inner(title, board_board!inner(client_id))")
+    .eq("id", issueId)
+    .eq("board_column.board_board.client_id", clientId)
+    .maybeSingle();
+
+  if (error) throw error;
+  if (!data) return null;
+  const column = first(
+    (data as DbIssue & { board_column?: (DbColumn & { title: string }) | DbColumn[] })
+      .board_column
+  );
   return { issue: data as DbIssue, column };
 }
 
-export async function createCard(input: {
-  columnId: number;
-  title: string;
-  description?: string;
-  color?: string;
-}) {
+export async function createCard(
+  clientId: string,
+  input: {
+    columnId: number;
+    title: string;
+    description?: string;
+    color?: string;
+  }
+) {
+  const column = await findColumn(input.columnId, clientId);
+  if (!column) return null;
+
   const position = await nextCardPosition(input.columnId);
   const { data, error } = await supabase()
     .from("board_card")
@@ -281,52 +353,46 @@ export async function createCard(input: {
 
 export async function updateCard(
   cardId: number,
+  clientId: string,
   patch: Partial<Pick<DbCard, "title" | "description" | "position" | "color">> & {
     column_id?: number;
   }
 ) {
+  const existing = await findCard(cardId, clientId);
+  if (!existing) return false;
+
+  if (patch.column_id !== undefined) {
+    const column = await findColumn(patch.column_id, clientId);
+    if (!column) return false;
+  }
+
   const { error } = await supabase()
     .from("board_card")
     .update(patch)
     .eq("id", cardId);
 
   if (error) throw error;
+  return true;
 }
 
-export async function deleteCard(cardId: number) {
+export async function deleteCard(cardId: number, clientId: string) {
+  const existing = await findCard(cardId, clientId);
+  if (!existing) return false;
+
   const { error } = await supabase()
     .from("board_card")
     .delete()
     .eq("id", cardId);
 
   if (error) throw error;
+  return true;
 }
 
-export async function getOrCreateBoard() {
-  const { data: existing, error: findError } = await supabase()
-    .from("board_board")
-    .select("*")
-    .limit(1)
-    .maybeSingle();
-
-  if (findError) throw findError;
-  if (existing) return existing as DbBoard;
-
-  const { data, error } = await supabase()
-    .from("board_board")
-    .insert({ title: "Task Feedback Board" })
-    .select("*")
-    .single();
-
-  if (error) throw error;
-  return data as DbBoard;
-}
-
-export async function createColumn(input: {
-  title: string;
-  color?: string;
-}) {
-  const board = await getOrCreateBoard();
+export async function createColumn(
+  clientId: string,
+  input: { title: string; color?: string }
+) {
+  const board = await ensureBoardForClient(clientId);
   const position = await nextColumnPosition(board.id);
   const { data, error } = await supabase()
     .from("board_column")
@@ -352,15 +418,14 @@ export async function createColumn(input: {
 
 export async function updateColumn(
   columnId: number,
+  clientId: string,
   patch: Partial<Pick<DbColumn, "title" | "position" | "color">>
 ) {
-  const { data: board, error: boardError } = await supabase()
-    .from("board_board")
-    .select("id, title, created_at")
-    .limit(1)
-    .single();
+  const column = await findColumn(columnId, clientId);
+  if (!column) return null;
 
-  if (boardError) throw boardError;
+  const board = await getBoardRow(clientId);
+  if (!board) return null;
 
   const { data, error } = await supabase()
     .from("board_column")
@@ -377,15 +442,21 @@ export async function updateColumn(
     .single();
 
   if (error) throw error;
-  return serializeColumn(data as DbColumnNested, board as DbBoard);
+  return serializeColumn(data as DbColumnNested, board);
 }
 
-export async function createIssue(input: {
-  title: string;
-  description?: string;
-  priority: string;
-  columnId: number;
-}) {
+export async function createIssue(
+  clientId: string,
+  input: {
+    title: string;
+    description?: string;
+    priority: string;
+    columnId: number;
+  }
+) {
+  const column = await findColumn(input.columnId, clientId);
+  if (!column) return null;
+
   const { data: issue, error } = await supabase()
     .from("board_issue")
     .insert({
@@ -399,13 +470,22 @@ export async function createIssue(input: {
 
   if (error) throw error;
   await createCardForIssue(issue as DbIssue);
-  return findIssue(issue.id);
+  return findIssue(issue.id, clientId);
 }
 
 export async function updateIssue(
   issueId: number,
+  clientId: string,
   patch: Partial<Pick<DbIssue, "title" | "description" | "priority" | "column_id">>
 ) {
+  const existing = await findIssue(issueId, clientId);
+  if (!existing) return null;
+
+  if (patch.column_id !== undefined) {
+    const column = await findColumn(patch.column_id, clientId);
+    if (!column) return null;
+  }
+
   const { error } = await supabase()
     .from("board_issue")
     .update(patch)
@@ -413,14 +493,14 @@ export async function updateIssue(
 
   if (error) throw error;
 
-  const found = await findIssue(issueId);
+  const found = await findIssue(issueId, clientId);
   if (!found) return null;
 
   await syncCardFromIssue(found.issue);
-  return findIssue(issueId);
+  return findIssue(issueId, clientId);
 }
 
-export async function createCardForIssue(issue: DbIssue) {
+async function createCardForIssue(issue: DbIssue) {
   const position = await nextCardPosition(issue.column_id);
   const { data: card, error: cardError } = await supabase()
     .from("board_card")
@@ -445,12 +525,19 @@ export async function createCardForIssue(issue: DbIssue) {
   return card as DbCard;
 }
 
-export async function syncCardFromIssue(issue: DbIssue) {
+async function syncCardFromIssue(issue: DbIssue) {
   if (!issue.card_id) {
     return createCardForIssue(issue);
   }
 
-  const existing = await findCard(issue.card_id);
+  const { data: cardRow, error: cardError } = await supabase()
+    .from("board_card")
+    .select("*")
+    .eq("id", issue.card_id)
+    .maybeSingle();
+
+  if (cardError) throw cardError;
+
   const patch: Partial<DbCard> & { column_id?: number } = {
     title: issue.title,
     description: issue.description,
@@ -458,7 +545,7 @@ export async function syncCardFromIssue(issue: DbIssue) {
     column_id: issue.column_id,
   };
 
-  if (existing && existing.column_id !== issue.column_id) {
+  if (cardRow && cardRow.column_id !== issue.column_id) {
     patch.position = await nextCardPosition(issue.column_id);
   }
 
@@ -470,7 +557,10 @@ export async function syncCardFromIssue(issue: DbIssue) {
   if (error) throw error;
 }
 
-export async function syncIssueFromCard(card: DbCard) {
+export async function syncIssueFromCard(card: DbCard, clientId: string) {
+  const owned = await findCard(card.id, clientId);
+  if (!owned) return null;
+
   const { data: issue, error: findError } = await supabase()
     .from("board_issue")
     .select("*")
@@ -493,7 +583,10 @@ export async function syncIssueFromCard(card: DbCard) {
   return issue as DbIssue;
 }
 
-export async function listComments(cardId: number) {
+export async function listComments(cardId: number, clientId: string) {
+  const card = await findCard(cardId, clientId);
+  if (!card) return null;
+
   const { data, error } = await supabase()
     .from("board_comment")
     .select("*")
@@ -504,7 +597,14 @@ export async function listComments(cardId: number) {
   return (data ?? []) as DbComment[];
 }
 
-export async function createComment(cardId: number, body: string) {
+export async function createComment(
+  cardId: number,
+  clientId: string,
+  body: string
+) {
+  const card = await findCard(cardId, clientId);
+  if (!card) return null;
+
   const { data, error } = await supabase()
     .from("board_comment")
     .insert({ card_id: cardId, body })
