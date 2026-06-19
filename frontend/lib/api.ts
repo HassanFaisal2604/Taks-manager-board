@@ -1,4 +1,4 @@
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000/api";
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "/api";
 
 export type Comment = {
   id: number;
@@ -61,7 +61,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 export function fetchBoard(): Promise<Board> {
-  return request<Board>("/board/");
+  return request<Board>("/board");
 }
 
 export function createCard(data: {
@@ -70,14 +70,14 @@ export function createCard(data: {
   description?: string;
   color?: string;
 }): Promise<Card> {
-  return request<Card>("/cards/", {
+  return request<Card>("/cards", {
     method: "POST",
     body: JSON.stringify(data),
   });
 }
 
 export function createColumn(title: string, color?: string): Promise<Column> {
-  return request<Column>("/columns/", {
+  return request<Column>("/columns", {
     method: "POST",
     body: JSON.stringify(color ? { title, color } : { title }),
   });
@@ -87,7 +87,7 @@ export function updateCard(
   id: number,
   data: Partial<Pick<Card, "title" | "description" | "column" | "position" | "color">>
 ): Promise<Card> {
-  return request<Card>(`/cards/${id}/`, {
+  return request<Card>(`/cards/${id}`, {
     method: "PATCH",
     body: JSON.stringify(data),
   });
@@ -97,22 +97,22 @@ export function updateColumn(
   id: number,
   data: Partial<Pick<Column, "title" | "position" | "color">>
 ): Promise<Column> {
-  return request<Column>(`/columns/${id}/`, {
+  return request<Column>(`/columns/${id}`, {
     method: "PATCH",
     body: JSON.stringify(data),
   });
 }
 
 export function deleteCard(id: number): Promise<void> {
-  return request<void>(`/cards/${id}/`, { method: "DELETE" });
+  return request<void>(`/cards/${id}`, { method: "DELETE" });
 }
 
 export function fetchComments(cardId: number): Promise<Comment[]> {
-  return request<Comment[]>(`/cards/${cardId}/comments/`);
+  return request<Comment[]>(`/cards/${cardId}/comments`);
 }
 
 export function createComment(cardId: number, body: string): Promise<Comment> {
-  return request<Comment>(`/cards/${cardId}/comments/`, {
+  return request<Comment>(`/cards/${cardId}/comments`, {
     method: "POST",
     body: JSON.stringify({ body }),
   });

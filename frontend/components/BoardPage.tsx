@@ -69,41 +69,6 @@ function cloneBoard(board: Board): Board {
   };
 }
 
-function resolveDropTarget(
-  board: Board,
-  overId: string | number,
-  activeCardId: number,
-  origin: DragOrigin
-): { columnId: number; index: number } | null {
-  const overCardId = parseCardId(overId);
-  const overColumnId = parseColumnId(overId);
-
-  if (overCardId !== null) {
-    if (overCardId === activeCardId) {
-      return { columnId: origin.columnId, index: origin.index };
-    }
-    for (const col of board.columns) {
-      const idx = col.cards.findIndex((c) => c.id === overCardId);
-      if (idx !== -1) {
-        return { columnId: col.id, index: idx };
-      }
-    }
-    return null;
-  }
-
-  if (overColumnId !== null) {
-    if (overColumnId === origin.columnId) {
-      return { columnId: origin.columnId, index: origin.index };
-    }
-    const col = board.columns.find((c) => c.id === overColumnId);
-    if (!col) return null;
-    const withoutActive = col.cards.filter((c) => c.id !== activeCardId);
-    return { columnId: overColumnId, index: withoutActive.length };
-  }
-
-  return null;
-}
-
 export function BoardPage() {
   const [board, setBoard] = useState<Board | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -263,6 +228,7 @@ export function BoardPage() {
 
       const [moved] = fromCol.cards.splice(cardIndex, 1);
       moved.column = overColumnId;
+      moved.column_title = toCol.title;
 
       let insertAt = toCol.cards.length;
       if (overCardId !== null) {
@@ -297,13 +263,20 @@ export function BoardPage() {
       return;
     }
 
-    const drop = resolveDropTarget(board, over.id, activeCardId, origin);
-    if (!drop) {
+    const targetColumnId = findCardColumnId(board, activeCardId);
+    if (targetColumnId === null) {
       revertDrag();
       return;
     }
 
-    const { columnId: targetColumnId, index: targetIndex } = drop;
+    const targetCol = board.columns.find((c) => c.id === targetColumnId);
+    const targetIndex =
+      targetCol?.cards.findIndex((c) => c.id === activeCardId) ?? -1;
+    if (targetIndex === -1) {
+      revertDrag();
+      return;
+    }
+
     const columnUnchanged = origin.columnId === targetColumnId;
     const positionUnchanged = origin.index === targetIndex;
 
@@ -331,8 +304,10 @@ export function BoardPage() {
           showToast(`"${dragged.title}" moved to ${targetColumn.title}`);
         }
       }
+      const fresh = await fetchBoard();
+      setBoard(fresh);
     } catch {
-      loadBoard();
+      revertDrag();
       showToast("Failed to move card", "error");
     }
   }

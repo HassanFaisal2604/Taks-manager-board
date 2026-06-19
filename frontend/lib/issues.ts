@@ -1,4 +1,4 @@
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000/api";
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "/api";
 
 export type IssuePriority = "low" | "medium" | "high";
 
@@ -56,14 +56,14 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 export function createIssue(input: CreateIssueInput): Promise<Issue> {
-  return request<Issue>("/issues/", {
+  return request<Issue>("/issues", {
     method: "POST",
     body: JSON.stringify(input),
   });
 }
 
 export function updateIssue(id: number, input: UpdateIssueInput): Promise<Issue> {
-  return request<Issue>(`/issues/${id}/`, {
+  return request<Issue>(`/issues/${id}`, {
     method: "PATCH",
     body: JSON.stringify(input),
   });
